@@ -17,7 +17,16 @@ npm run dev                  # http://localhost:4317
 Without `OPENAI_API_KEY` the app still runs; `/api/recognize` returns a mock
 transcription so you can exercise the full flow.
 
-To use it from an iPad on the same network, open `http://<your-computer-ip>:4317`.
+To use it from an iPad on the same network, start the server with your
+computer's LAN IP allowed (Next.js blocks dev assets for unknown hosts
+otherwise, and the page won't become interactive):
+
+```bash
+DEV_ORIGINS=192.168.1.20 npm run dev
+```
+
+then open `http://192.168.1.20:4317` on the iPad. `*.local` hostnames are
+allowed by default.
 
 ## How recognition works
 

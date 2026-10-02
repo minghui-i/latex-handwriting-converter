@@ -1,0 +1,49 @@
+# Ink2TeX
+
+Write on an iPad (or with a mouse) and get a faithful LaTeX transcription. The
+AI only transcribes: it never solves, simplifies, or rewrites the math.
+
+**Current slice:** Canvas → AI → LaTeX text. Monaco editor, Tectonic
+compilation, and PDF preview are planned next.
+
+## Run locally
+
+```bash
+npm install
+cp .env.example .env.local   # add OPENAI_API_KEY for real recognition
+npm run dev                  # http://localhost:4317
+```
+
+Without `OPENAI_API_KEY` the app still runs; `/api/recognize` returns a mock
+transcription so you can exercise the full flow.
+
+To use it from an iPad on the same network, open `http://<your-computer-ip>:4317`.
+
+## How recognition works
+
+1. Draw on the canvas (Pointer Events; pressure-sensitive with Apple Pencil,
+   touch is ignored once a pencil is detected for palm rejection).
+2. Click **Recognize**. Nothing is sent if there is no new ink since the last
+   successful recognition.
+3. The canvas is cropped to the ink bounding box (plus padding), flattened
+   onto white, downscaled to ≤1600px, and encoded as PNG.
+4. The PNG's SHA-256 is checked against a client cache, then sent to
+   `/api/recognize`, which re-hashes the bytes and checks a server-side LRU
+   cache before calling the model. At most one AI call per click.
+5. The model returns strict structured output:
+   ```json
+   { "latex": "...", "needs_review": false, "warnings": [] }
+   ```
+6. The LaTeX is inserted at the editor cursor and the canvas is cleared.
+   On failure the ink is kept.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `src/components/ink-canvas.tsx` | Drawing surface with undo/clear/export API |
+| `src/lib/canvas-crop.ts` | Ink bounding box + cropped PNG export |
+| `src/lib/recognize-client.ts` | Hashing, client cache, request de-duplication |
+| `src/app/api/recognize/route.ts` | Validation, server cache, provider dispatch |
+| `src/lib/server/recognize-ai.ts` | Transcription prompt and OpenAI call |
+| `src/lib/recognition-schema.ts` | Shared zod + JSON schemas |

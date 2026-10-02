@@ -53,8 +53,9 @@ export default function Home() {
     const before = latex.slice(0, start);
     const after = latex.slice(end);
     const needsLeadingBreak = before.length > 0 && !before.endsWith("\n");
+    const needsTrailingBreak = after.length > 0 && !after.startsWith("\n");
     const text = (needsLeadingBreak ? "\n" : "") + snippet;
-    const next = before + text + after;
+    const next = before + text + (needsTrailingBreak ? "\n" : "") + after;
     const caret = before.length + text.length;
     setLatex(next);
     selectionRef.current = { start: caret, end: caret };

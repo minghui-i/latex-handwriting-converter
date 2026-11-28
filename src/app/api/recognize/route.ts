@@ -10,13 +10,12 @@ import {
   activeProvider,
   mockTranscription,
   pngDimensions,
-  transcribeWithAI,
-  type RecognizeProvider,
+  transcribe,
 } from "@/lib/server/recognize-ai";
 
 export const runtime = "nodejs";
 
-type CacheEntry = { result: RecognitionResult; source: RecognizeProvider };
+type CacheEntry = { result: RecognitionResult; source: RecognizeResponse["source"] };
 
 // Survives across requests within one server process; resets on restart.
 const globalForCache = globalThis as unknown as {
@@ -69,7 +68,7 @@ export async function POST(request: Request) {
       if (provider === "mock") {
         return { result: mockTranscription(dims.width, dims.height), source: "mock" };
       }
-      return { result: await transcribeWithAI(imageBase64), source: "ai" };
+      return { result: await transcribe(provider, imageBase64), source: "ai" };
     })();
     inFlight.set(cacheKey, pending);
   }

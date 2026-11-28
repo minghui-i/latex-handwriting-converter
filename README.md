@@ -10,12 +10,20 @@ compilation, and PDF preview are planned next.
 
 ```bash
 npm install
-cp .env.example .env.local   # add OPENAI_API_KEY for real recognition
+cp .env.example .env.local   # add an AI key for real recognition
 npm run dev                  # http://localhost:4317
 ```
 
-Without `OPENAI_API_KEY` the app still runs; `/api/recognize` returns a mock
-transcription so you can exercise the full flow.
+### AI providers
+
+| Env var | Provider | Cost |
+| --- | --- | --- |
+| `GEMINI_API_KEY` | Google Gemini (default model `gemini-3.8-flash`) | Free tier via [Google AI Studio](https://aistudio.google.com/apikey); free-tier prompts may be used by Google to improve its products |
+| `OPENAI_API_KEY` | OpenAI (default model `gpt-4o-mini`) | Paid |
+
+If both are set, Gemini is used. With neither, the app still runs and
+`/api/recognize` returns a mock transcription so you can exercise the flow.
+Restart `npm run dev` after editing `.env.local`.
 
 To use it from an iPad on the same network, start the server with your
 computer's LAN IP allowed (Next.js blocks dev assets for unknown hosts
@@ -54,5 +62,5 @@ allowed by default.
 | `src/lib/canvas-crop.ts` | Ink bounding box + cropped PNG export |
 | `src/lib/recognize-client.ts` | Hashing, client cache, request de-duplication |
 | `src/app/api/recognize/route.ts` | Validation, server cache, provider dispatch |
-| `src/lib/server/recognize-ai.ts` | Transcription prompt and OpenAI call |
+| `src/lib/server/recognize-ai.ts` | Transcription prompt, Gemini and OpenAI calls |
 | `src/lib/recognition-schema.ts` | Shared zod + JSON schemas |

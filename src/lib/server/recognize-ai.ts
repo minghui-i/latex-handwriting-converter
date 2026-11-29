@@ -3,6 +3,9 @@ import {
   recognitionResultSchema,
   type RecognitionResult,
 } from "@/lib/recognition-schema";
+import { transcribeWithGemini } from "@/lib/server/gemini";
+
+export { GeminiUnavailableError } from "@/lib/server/gemini";
 
 export const TRANSCRIBE_PROMPT = `You are a handwriting-to-LaTeX transcriber.
 
@@ -30,9 +33,9 @@ export function activeProvider(): RecognizeProvider {
 export function transcribe(
   provider: Exclude<RecognizeProvider, "mock">,
   imageBase64: string,
-): Promise<RecognitionResult> {
+): Promise<RecognitionResult & { model: string }> {
   return provider === "gemini"
-    ? transcribeWithGemini(imageBase64)
+    ? transcribeWithGemini(TRANSCRIBE_PROMPT, imageBase64, parseModelJson)
     : transcribeWithOpenAI(imageBase64);
 }
 
@@ -48,58 +51,9 @@ function parseModelJson(text: string | undefined): RecognitionResult {
   return result.data;
 }
 
-async function transcribeWithGemini(imageBase64: string): Promise<RecognitionResult> {
-  const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) throw new Error("GEMINI_API_KEY is not set");
-
-  const model = process.env.GEMINI_MODEL || "gemini-3.8-flash";
-  const thinkingLevel = process.env.GEMINI_THINKING_LEVEL ?? "low";
-
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: TRANSCRIBE_PROMPT }] },
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { text: "Transcribe this handwriting." },
-              { inlineData: { mimeType: "image/png", data: imageBase64 } },
-            ],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: "application/json",
-          responseJsonSchema: recognitionJsonSchema,
-          ...(thinkingLevel ? { thinkingConfig: { thinkingLevel } } : {}),
-        },
-      }),
-      signal: AbortSignal.timeout(60_000),
-    },
-  );
-
-  if (!res.ok) {
-    const detail = await res.text().catch(() => "");
-    throw new Error(`Gemini error ${res.status}: ${detail.slice(0, 300)}`);
-  }
-
-  const data = await res.json();
-  const candidate = data?.candidates?.[0];
-  if (!candidate) {
-    const reason = data?.promptFeedback?.blockReason;
-    throw new Error(reason ? `Gemini blocked the request: ${reason}` : "Gemini returned no answer");
-  }
-  const text = (candidate.content?.parts ?? [])
-    .filter((p: { text?: string; thought?: boolean }) => p.text && !p.thought)
-    .map((p: { text: string }) => p.text)
-    .join("");
-  return parseModelJson(text);
-}
-
-async function transcribeWithOpenAI(imageBase64: string): Promise<RecognitionResult> {
+async function transcribeWithOpenAI(
+  imageBase64: string,
+): Promise<RecognitionResult & { model: string }> {
   const apiKey = process.env.OPENAI_API_KEY;
   if (!apiKey) throw new Error("OPENAI_API_KEY is not set");
 
@@ -151,7 +105,7 @@ async function transcribeWithOpenAI(imageBase64: string): Promise<RecognitionRes
   const data = await res.json();
   const message = data?.choices?.[0]?.message;
   if (message?.refusal) throw new Error(`AI refused: ${message.refusal}`);
-  return parseModelJson(message?.content);
+  return { ...parseModelJson(message?.content), model };
 }
 
 export function mockTranscription(width: number, height: number): RecognitionResult {

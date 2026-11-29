@@ -21,7 +21,11 @@ npm run dev                  # http://localhost:4317
 | `GEMINI_API_KEY` | Google Gemini (default model `gemini-3.8-flash`) | Free tier via [Google AI Studio](https://aistudio.google.com/apikey); free-tier prompts may be used by Google to improve its products |
 | `OPENAI_API_KEY` | OpenAI (default model `gpt-4o-mini`) | Paid |
 
-If both are set, Gemini is used. With neither, the app still runs and
+If both are set, Gemini is used. When a Gemini model is overloaded (503),
+rate limited (429), or slower than `GEMINI_TIMEOUT_MS` (25s), the request
+falls back through `GEMINI_FALLBACK_MODELS` (`gemini-3.5-flash-lite`, then
+`gemini-3.6-flash`), each tried once. Failed attempts aren't billed; the
+model that answered is shown as a badge in the LaTeX pane. With neither, the app still runs and
 `/api/recognize` returns a mock transcription so you can exercise the flow.
 Restart `npm run dev` after editing `.env.local`.
 
@@ -62,5 +66,6 @@ allowed by default.
 | `src/lib/canvas-crop.ts` | Ink bounding box + cropped PNG export |
 | `src/lib/recognize-client.ts` | Hashing, client cache, request de-duplication |
 | `src/app/api/recognize/route.ts` | Validation, server cache, provider dispatch |
-| `src/lib/server/recognize-ai.ts` | Transcription prompt, Gemini and OpenAI calls |
+| `src/lib/server/recognize-ai.ts` | Transcription prompt, provider choice, OpenAI call |
+| `src/lib/server/gemini.ts` | Gemini call with timeout and model fallback |
 | `src/lib/recognition-schema.ts` | Shared zod + JSON schemas |

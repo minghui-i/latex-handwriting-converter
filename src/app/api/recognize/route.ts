@@ -8,6 +8,7 @@ import {
 import { LruCache } from "@/lib/server/lru-cache";
 import {
   activeProvider,
+  GeminiUnavailableError,
   mockTranscription,
   pngDimensions,
   transcribe,
@@ -15,7 +16,11 @@ import {
 
 export const runtime = "nodejs";
 
-type CacheEntry = { result: RecognitionResult; source: RecognizeResponse["source"] };
+type CacheEntry = {
+  result: RecognitionResult;
+  source: RecognizeResponse["source"];
+  model?: string;
+};
 
 // Survives across requests within one server process; resets on restart.
 const globalForCache = globalThis as unknown as {
@@ -59,7 +64,7 @@ export async function POST(request: Request) {
 
   const hit = cache.get(cacheKey);
   if (hit) {
-    return Response.json({ ...hit.result, source: hit.source, cached: true } satisfies RecognizeResponse);
+    return Response.json({ ...hit.result, source: hit.source, model: hit.model, cached: true } satisfies RecognizeResponse);
   }
 
   let pending = inFlight.get(cacheKey);
@@ -68,7 +73,8 @@ export async function POST(request: Request) {
       if (provider === "mock") {
         return { result: mockTranscription(dims.width, dims.height), source: "mock" };
       }
-      return { result: await transcribe(provider, imageBase64), source: "ai" };
+      const { model, ...result } = await transcribe(provider, imageBase64);
+      return { result, source: "ai", model };
     })();
     inFlight.set(cacheKey, pending);
   }
@@ -76,9 +82,10 @@ export async function POST(request: Request) {
   try {
     const entry = await pending;
     cache.set(cacheKey, entry);
-    return Response.json({ ...entry.result, source: entry.source, cached: false } satisfies RecognizeResponse);
+    return Response.json({ ...entry.result, source: entry.source, model: entry.model, cached: false } satisfies RecognizeResponse);
   } catch (err) {
     console.error("[recognize]", err);
+    if (err instanceof GeminiUnavailableError) return error(503, err.message);
     return error(502, err instanceof Error ? err.message : "Recognition failed");
   } finally {
     inFlight.delete(cacheKey);

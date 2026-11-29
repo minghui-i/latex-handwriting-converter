@@ -18,6 +18,7 @@ export type RecognizeRequest = z.infer<typeof recognizeRequestSchema>;
 export type RecognizeResponse = RecognitionResult & {
   cached: boolean;
   source: "ai" | "mock";
+  model?: string;
 };
 
 /** JSON Schema handed to the model for strict structured output. */

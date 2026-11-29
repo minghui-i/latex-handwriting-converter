@@ -28,6 +28,7 @@ type LastResult = {
   warnings: string[];
   cached: boolean;
   source: "ai" | "mock";
+  model?: string;
 };
 
 export default function Home() {
@@ -91,6 +92,7 @@ export default function Home() {
         warnings: result.warnings,
         cached: result.cached,
         source: result.source,
+        model: result.model,
       });
 
       if (result.latex.trim()) {
@@ -194,6 +196,9 @@ export default function Home() {
             {lastResult && (
               <>
                 {lastResult.source === "mock" && <Badge variant="outline">Mock AI</Badge>}
+                {lastResult.model && (
+                  <Badge variant="outline" className="font-mono">{lastResult.model}</Badge>
+                )}
                 {lastResult.cached && <Badge variant="outline">Cached</Badge>}
                 {lastResult.needsReview && (
                   <Badge className="bg-amber-100 text-amber-900 hover:bg-amber-100">Needs review</Badge>

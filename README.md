@@ -101,7 +101,7 @@ Tests: `npm test` (unit), `npm run typecheck`, `npm run lint`.
 
 ## Deploy to AWS
 
-Terraform in `infra/` creates the EC2 host, ECR, SSM and IAM. GitHub Actions
+Terraform in `infra/` creates the EC2 host, ECR and the Secrets Manager secret. GitHub Actions
 (`.github/workflows/ci-cd.yml`) tests, builds, pushes and deploys. Follow
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The course writeup is in
 [docs/WRITEUP.md](docs/WRITEUP.md).

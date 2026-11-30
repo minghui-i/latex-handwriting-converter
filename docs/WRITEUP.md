@@ -48,18 +48,17 @@ flags, and they would drift between environments.
 All AWS resources live in `infra/`:
 - the EC2 instance and its security group, plus an Elastic IP
 - both ECR repositories with lifecycle policies
-- the SSM parameter
-- IAM roles for the instance and for GitHub Actions
-- the GitHub OIDC provider
+- the Secrets Manager secret (the container only, not its value)
+- the SSH key pair used for deploys
 
 The instance's `user_data` is rendered from a template. It installs Docker
-and the Compose plugin and writes the Compose file and deploy script, so a
-fresh instance configures itself. The whole environment can be created with
+and the Compose plugin and records the host's registry and hostnames, so a
+fresh instance is ready for its first deploy without any manual steps. The whole environment can be created with
 `terraform apply`, reviewed as a plan before any change, and torn down with
 `terraform destroy`. That made it cheap to experiment without leaving
 forgotten, billable resources behind. Without Terraform, the setup would be
-a long list of console clicks: IAM trust policies, security group rules,
-EIP association. Those are easy to get subtly wrong, and impossible to
+a long list of console clicks: security group rules, key pair, EIP
+association, registry policies. Those are easy to get subtly wrong, and impossible to
 review or recreate exactly.
 
 ## Portability
@@ -70,30 +69,35 @@ GitHub Actions builds both images once and pushes them to Amazon ECR. Each
 image gets an immutable-in-practice commit-SHA tag, plus `latest`. The EC2
 host only pulls; it never builds. So the exact bytes that passed the smoke
 test in CI are what run in production, and a rollback is just
-`deploy.sh <older-sha>`. ECR is private and authenticated with IAM, so no
-registry password exists anywhere: the instance role has read-only access,
-and the CI role can push only to these two repositories. Scan-on-push flags
+`deploy-remote.sh <host> <older-sha>`. ECR is private and authenticated
+with IAM. There is no long-lived registry password: each deploy hands the
+host a 12-hour ECR token, so the server never holds AWS credentials of its
+own. Scan-on-push flags
 known vulnerabilities, and a lifecycle policy keeps the last 15 images to
 cap storage costs. Without a registry, we'd have to build on the server,
 which is slow, needs build tools and source code in production, and can
 produce a slightly different image than the one we tested.
 
-### Secrets management (SSM Parameter Store)
+### Secrets management (AWS Secrets Manager)
 
-The only real secret is the Gemini API key. It lives in SSM Parameter Store
-as a KMS-encrypted SecureString under `/ink2tex/app/`. Terraform creates
-the parameter with a placeholder and ignores later value changes, so the
-real key never appears in git or in Terraform state. It is set once with
-`aws ssm put-parameter`. At deploy time, `deploy.sh` reads the parameters
-with the instance's IAM role (scoped to that path prefix) and writes a
-root-only `.env`, which Compose passes only to the `web` container. The
-compiler, which runs untrusted LaTeX, never receives it; its process
-environment is also explicitly reduced to `PATH`/`HOME`. GitHub Actions
-authenticates to AWS with OIDC instead of stored access keys, and its role
-is restricted to this repo's `main` branch and `production` environment.
-Without this, the key would end up in a committed `.env`, a CI secret
-copied onto the server by hand, or the compiler's environment, where a
-malicious document could try to print it into a PDF.
+The only real secret is the Gemini API key. It lives in AWS Secrets Manager
+as an encrypted JSON secret, `ink2tex/app`. Terraform creates the secret
+without a value, so the key never appears in git or in Terraform state; it is
+set once with `aws secretsmanager put-secret-value`. On every deploy,
+`scripts/deploy-remote.sh` reads the secret and streams it over SSH into a
+file on the host that only `ec2-user` can read. Compose passes that file
+only to the `web` container. The compiler, which runs untrusted LaTeX, never
+receives it, and its process environment is also explicitly reduced to
+`PATH`/`HOME`. Rotating the key means updating the secret and redeploying.
+Our course AWS account blocks SSM Parameter Store and creating IAM roles, so
+we couldn't give the EC2 host its own role to fetch the secret itself.
+Instead the host holds no AWS credentials at all, and the deployer (CI or a
+laptop) does the fetching. The remaining weak spot is that GitHub Actions
+uses a stored access key, kept as an encrypted GitHub secret. With IAM
+access we'd switch to OIDC, so there would be no long-lived key. Without
+any of this, the key would end up in a committed `.env`, pasted into the
+server by hand, or in the compiler's environment, where a malicious
+document could try to print it into a PDF.
 
 ### TLS (Caddy + Let's Encrypt)
 
@@ -145,7 +149,7 @@ Every push and pull request runs four quality gates:
   `\input{/etc/passwd}`, and mock recognition
 
 On `main`, if those pass, the pipeline pushes the images to ECR and deploys
-over SSM Run Command, so there is no SSH and port 22 stays closed. Then it
+over SSH with a dedicated key-only deploy key. Then it
 runs the same smoke test against the public HTTPS URL. A bad commit can't
 reach production, and every deploy is recorded, with logs, in the Actions
 tab. Without CI/CD, deploys would be manual and inconsistent, and

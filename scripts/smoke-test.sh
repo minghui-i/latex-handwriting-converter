@@ -48,6 +48,14 @@ status=$(curl -sk -o "$TMP/out.pdf" -w '%{http_code}' -H 'Content-Type: applicat
   --data "{\"source\":\"$doc\"}" "$BASE_URL/api/compile")
 if [ "$status" = "200" ] && head -c 4 "$TMP/out.pdf" | grep -q '%PDF'; then ok "POST /api/compile -> PDF ($(wc -c < "$TMP/out.pdf") bytes)"; else bad "POST /api/compile -> $status $(head -c 300 "$TMP/out.pdf")"; fi
 
+# 3b. The app's 11pt template with \text in math needs fonts at every optical
+#     size; the compiler is offline, so they must already be in the image.
+# shellcheck disable=SC2016  # $...$ is TeX math, not shell
+doc='\\documentclass[11pt]{article}\n\\usepackage{amsmath, amssymb, mathtools, bm}\n\\begin{document}\n\\[ \\text{mock transcription of a } 126 \\times 127 \\text{ px image} \\]\n{\\tiny tiny $x_{\\text{a}}$} {\\Huge huge}\nfonts '"$RANDOM$RANDOM"'\n\\end{document}\n'
+status=$(curl -sk -o "$TMP/fonts.pdf" -w '%{http_code}' -H 'Content-Type: application/json' \
+  --data "{\"source\":\"$doc\"}" "$BASE_URL/api/compile")
+if [ "$status" = "200" ] && head -c 4 "$TMP/fonts.pdf" | grep -q '%PDF'; then ok "POST /api/compile with \\text in math and all font sizes -> PDF"; else bad "font coverage compile -> $status $(head -c 300 "$TMP/fonts.pdf")"; fi
+
 # 4. LaTeX errors come back as 422 with a line number
 status=$(curl -sk -o "$TMP/err.json" -w '%{http_code}' -H 'Content-Type: application/json' \
   --data '{"source":"\\documentclass{article}\n\\begin{document}\n\\undefinedmacro\n\\end{document}\n"}' "$BASE_URL/api/compile")

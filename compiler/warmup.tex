@@ -19,4 +19,17 @@ Text with $x^2$ and \textbf{bold}, \emph{emphasis}, \texttt{mono}.
 \begin{theorem} \textcolor{blue}{Hi.} \end{theorem}
 \begin{itemize}[nosep] \item one \end{itemize}
 \begin{tabular}{ll}\toprule a & b \\ \bottomrule\end{tabular}
+
+% Latin Modern ships one font file per optical size, and the compiler is
+% offline at runtime, so touch every size/shape (including \text in sub- and
+% superscripts) to get all of them into the cache.
+\newcommand\allshapes{Aa \textbf{Aa} \textit{Aa} \textsl{Aa} \textsc{Aa}
+  \textbf{\textit{Aa}} \texttt{Aa} \textsf{Aa} \textsf{\textbf{Aa}}
+  $x_{y_{z}}^{\text{a}_{\text{b}}} \mathbf{v} \mathsf{S} \mathtt{t}
+  \mathit{i} \mathrm{r} \boldsymbol{\alpha}$\par}
+{\tiny\allshapes}{\scriptsize\allshapes}{\footnotesize\allshapes}
+{\small\allshapes}{\normalsize\allshapes}{\large\allshapes}
+{\Large\allshapes}{\LARGE\allshapes}{\huge\allshapes}{\Huge\allshapes}
+\[ \text{text in display} \quad x_{\text{sub}^{\text{subsub}}} \quad
+   \tfrac{\text{a}}{\text{b}} \]
 \end{document}

@@ -110,7 +110,7 @@ async function transcribeWithOpenAI(
 
 export function mockTranscription(width: number, height: number): RecognitionResult {
   return {
-    latex: `\\text{[mock transcription of ${width}\\times${height} image]}`,
+    latex: `\\text{mock transcription of a } ${width} \\times ${height} \\text{ px image}`,
     needs_review: true,
     warnings: [
       "No AI key is set, so this is placeholder output. Add GEMINI_API_KEY (free tier) or OPENAI_API_KEY to .env.local for real recognition.",

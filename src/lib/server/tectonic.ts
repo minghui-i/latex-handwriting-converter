@@ -46,6 +46,13 @@ function resolveBinary(): string {
 }
 
 function summarize(output: string): CompileFailure {
+  if (/No pages of output|did not produce/i.test(output) && !/^! /m.test(output)) {
+    return {
+      message: "The document body is empty, so there is nothing to typeset yet. Write something and compile again.",
+      line: null,
+      log: output.slice(-6000),
+    };
+  }
   const lines = output.split("\n");
   const texError = lines.find((l) => l.startsWith("! "));
   const tectonicError = lines.find(

@@ -6,9 +6,11 @@ import {
   type RecognizeResponse,
 } from "@/lib/recognition-schema";
 import { LruCache } from "@/lib/server/lru-cache";
+import { rateLimit } from "@/lib/server/rate-limit";
 import {
   activeProvider,
   GeminiUnavailableError,
+  mockAllowed,
   mockTranscription,
   pngDimensions,
   transcribe,
@@ -60,6 +62,9 @@ export async function POST(request: Request) {
   if (actualHash !== imageHash) return error(400, "imageHash does not match image");
 
   const provider = activeProvider();
+  if (provider === "mock" && !mockAllowed()) {
+    return error(503, "Handwriting recognition is not configured on this server (no AI API key).");
+  }
   const cacheKey = `${provider}:${actualHash}`;
 
   const hit = cache.get(cacheKey);
@@ -69,11 +74,15 @@ export async function POST(request: Request) {
 
   let pending = inFlight.get(cacheKey);
   if (!pending) {
+    const limited = rateLimit("recognize", request);
+    if (limited) return limited;
+    const started = Date.now();
     pending = (async (): Promise<CacheEntry> => {
       if (provider === "mock") {
         return { result: mockTranscription(dims.width, dims.height), source: "mock" };
       }
       const { model, ...result } = await transcribe(provider, imageBase64);
+      console.log(JSON.stringify({ msg: "recognize", provider, model, ms: Date.now() - started }));
       return { result, source: "ai", model };
     })();
     inFlight.set(cacheKey, pending);
@@ -84,7 +93,7 @@ export async function POST(request: Request) {
     cache.set(cacheKey, entry);
     return Response.json({ ...entry.result, source: entry.source, model: entry.model, cached: false } satisfies RecognizeResponse);
   } catch (err) {
-    console.error("[recognize]", err);
+    console.error(JSON.stringify({ msg: "recognize_error", provider, error: String(err) }));
     if (err instanceof GeminiUnavailableError) return error(503, err.message);
     return error(502, err instanceof Error ? err.message : "Recognition failed");
   } finally {

@@ -1,12 +1,8 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { LruCache } from "@/lib/server/lru-cache";
-import {
-  compileLatex,
-  findForbiddenConstruct,
-  MAX_SOURCE_BYTES,
-  TectonicMissingError,
-} from "@/lib/server/tectonic";
+import { compile, CompilerUnavailableError, MAX_SOURCE_BYTES } from "@/lib/server/compiler-client";
+import { rateLimit } from "@/lib/server/rate-limit";
 
 export const runtime = "nodejs";
 
@@ -42,27 +38,22 @@ export async function POST(request: Request) {
   const { source } = parsed.data;
   if (Buffer.byteLength(source) > MAX_SOURCE_BYTES) return failure(413, "Document is too large");
 
-  const forbidden = findForbiddenConstruct(source);
-  if (forbidden) return failure(422, forbidden);
-
   const key = createHash("sha256").update(source).digest("hex");
   const hit = cache.get(key);
   if (hit) return pdfResponse(hit, true);
 
+  const limited = rateLimit("compile", request);
+  if (limited) return limited;
+
+  const started = Date.now();
   try {
-    const result = await compileLatex(source);
-    if (!result.ok) {
-      return failure(422, result.failure.message, result.failure);
-    }
+    const result = await compile(source);
+    console.log(JSON.stringify({ msg: "compile", ok: result.ok, ms: Date.now() - started }));
+    if (!result.ok) return failure(result.status, result.failure.message, result.failure);
     cache.set(key, result.pdf);
     return pdfResponse(result.pdf, false);
   } catch (err) {
-    if (err instanceof TectonicMissingError) {
-      return failure(
-        501,
-        "Tectonic is not installed on the server. See the README for install steps, or set TECTONIC_BIN.",
-      );
-    }
+    if (err instanceof CompilerUnavailableError) return failure(503, err.message);
     console.error("[compile]", err);
     return failure(500, "Compilation failed unexpectedly");
   }

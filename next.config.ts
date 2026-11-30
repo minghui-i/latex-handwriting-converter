@@ -9,6 +9,8 @@ const extraOrigins = (process.env.DEV_ORIGINS ?? "")
   .filter(Boolean);
 
 const nextConfig: NextConfig = {
+  // Self-contained server bundle for the Docker image (see Dockerfile).
+  output: "standalone",
   allowedDevOrigins: ["127.0.0.1", "*.local", ...extraOrigins],
 };
 

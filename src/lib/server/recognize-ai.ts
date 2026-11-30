@@ -30,6 +30,11 @@ export function activeProvider(): RecognizeProvider {
   return "mock";
 }
 
+/** Mock output is for local development; production must opt in explicitly. */
+export function mockAllowed(): boolean {
+  return process.env.NODE_ENV !== "production" || process.env.ALLOW_MOCK === "1";
+}
+
 export function transcribe(
   provider: Exclude<RecognizeProvider, "mock">,
   imageBase64: string,

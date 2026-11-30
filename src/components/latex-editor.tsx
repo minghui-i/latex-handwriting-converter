@@ -80,11 +80,11 @@ export function LatexEditor({ ref, defaultValue, onChange, onCompileShortcut }: 
       const model = editorRef.current?.getModel();
       const monaco = monacoRef.current;
       if (!model || !monaco) return;
-      if (!error) {
+      if (!error?.line) {
         monaco.editor.setModelMarkers(model, MARKER_OWNER, []);
         return;
       }
-      const line = Math.min(Math.max(error.line ?? 1, 1), model.getLineCount());
+      const line = Math.min(Math.max(error.line, 1), model.getLineCount());
       monaco.editor.setModelMarkers(model, MARKER_OWNER, [
         {
           severity: monaco.MarkerSeverity.Error,
@@ -95,7 +95,7 @@ export function LatexEditor({ ref, defaultValue, onChange, onCompileShortcut }: 
           endColumn: model.getLineMaxColumn(line),
         },
       ]);
-      if (error.line) editorRef.current?.revealLineInCenterIfOutsideViewport(line);
+      editorRef.current?.revealLineInCenterIfOutsideViewport(line);
     },
   }));
 

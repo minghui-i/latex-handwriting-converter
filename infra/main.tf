@@ -2,8 +2,22 @@ data "aws_vpc" "default" {
   default = true
 }
 
-data "aws_ssm_parameter" "al2023_ami" {
-  name = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64"
+data "aws_ami" "al2023" {
+  most_recent = true
+  owners      = ["amazon"]
+
+  filter {
+    name   = "name"
+    values = ["al2023-ami-2023.*-x86_64"]
+  }
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
+  }
+  filter {
+    name   = "virtualization-type"
+    values = ["hvm"]
+  }
 }
 
 resource "aws_security_group" "host" {
@@ -59,7 +73,7 @@ locals {
 }
 
 resource "aws_instance" "host" {
-  ami                    = data.aws_ssm_parameter.al2023_ami.value
+  ami                    = data.aws_ami.al2023.id
   instance_type          = var.instance_type
   iam_instance_profile   = aws_iam_instance_profile.host.name
   vpc_security_group_ids = [aws_security_group.host.id]

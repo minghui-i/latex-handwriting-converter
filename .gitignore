@@ -51,3 +51,7 @@ infra/.terraform/
 *.tfvars
 !*.tfvars.example
 crash.log
+
+# Deploy SSH key (generated locally; the private half is a GitHub secret)
+ink2tex-deploy
+ink2tex-deploy.pub

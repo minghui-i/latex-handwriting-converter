@@ -22,8 +22,16 @@ data "aws_ami" "al2023" {
 
 resource "aws_security_group" "host" {
   name        = "${var.project}-host"
-  description = "Public HTTP/HTTPS only; administration goes through SSM Session Manager"
+  description = "Public HTTP/HTTPS, plus key-only SSH for deploys"
   vpc_id      = data.aws_vpc.default.id
+
+  ingress {
+    description = "SSH (key-only) for deploys"
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = var.ssh_cidrs
+  }
 
   ingress {
     description = "HTTP (redirects to HTTPS, ACME challenges)"
@@ -50,7 +58,7 @@ resource "aws_security_group" "host" {
   }
 
   egress {
-    description = "Outbound: ECR, SSM, Gemini API, Lets Encrypt"
+    description = "Outbound: ECR, Gemini API, Lets Encrypt"
     from_port   = 0
     to_port     = 0
     protocol    = "-1"
@@ -72,15 +80,22 @@ locals {
   registry    = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
 }
 
+resource "aws_key_pair" "deploy" {
+  key_name   = "${var.project}-deploy"
+  public_key = var.ssh_public_key
+}
+
+# No instance profile: the course account can't create IAM roles. The host
+# holds no AWS credentials at all; the deployer logs it in to ECR and hands it
+# the app secrets over SSH on each deploy.
 resource "aws_instance" "host" {
   ami                    = data.aws_ami.al2023.id
   instance_type          = var.instance_type
-  iam_instance_profile   = aws_iam_instance_profile.host.name
+  key_name               = aws_key_pair.deploy.key_name
   vpc_security_group_ids = [aws_security_group.host.id]
 
   metadata_options {
-    http_tokens                 = "required" # IMDSv2 only
-    http_put_response_hop_limit = 2          # lets containers reach instance credentials if ever needed
+    http_tokens = "required" # IMDSv2 only
   }
 
   root_block_device {
@@ -89,27 +104,22 @@ resource "aws_instance" "host" {
     encrypted   = true
   }
 
+  # Only installs Docker and writes host settings; the Compose files and
+  # deploy script are copied by scripts/deploy-remote.sh on every deploy.
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
     compose_version = var.compose_version
-    aws_region      = var.aws_region
     ecr_registry    = local.registry
-    ssm_prefix      = local.ssm_prefix
     site_address    = local.site_host
     status_address  = local.status_host
-    compose_file    = file("${path.module}/../docker-compose.yml")
-    caddyfile       = file("${path.module}/../deploy/Caddyfile")
-    deploy_script   = file("${path.module}/../deploy/deploy.sh")
   })
   user_data_replace_on_change = true
 
-  # The AMI parameter updates regularly; don't replace the instance for it.
+  # New AMIs are published regularly; don't replace the instance for them.
   lifecycle {
     ignore_changes = [ami]
   }
 
   tags = { Name = "${var.project}-host" }
-
-  depends_on = [aws_ecr_repository.app, aws_ssm_parameter.gemini_api_key]
 }
 
 resource "aws_eip_association" "host" {

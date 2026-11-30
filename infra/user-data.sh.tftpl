@@ -6,6 +6,7 @@ exec > >(tee -a /var/log/ink2tex-bootstrap.log) 2>&1
 # --- Docker + Compose plugin ---
 dnf install -y docker
 systemctl enable --now docker
+usermod -aG docker ec2-user
 mkdir -p /usr/local/lib/docker/cli-plugins
 curl -fsSL "https://github.com/docker/compose/releases/download/${compose_version}/docker-compose-linux-$(uname -m)" \
   -o /usr/local/lib/docker/cli-plugins/docker-compose
@@ -21,31 +22,12 @@ if [ ! -f /swapfile ]; then
   echo '/swapfile none swap defaults 0 0' >> /etc/fstab
 fi
 
-# --- App files (copied from the repo by Terraform) ---
-mkdir -p /opt/ink2tex/deploy
-cd /opt/ink2tex
-
-cat > host.env <<'EOF'
-AWS_REGION=${aws_region}
+# --- App directory; scripts/deploy-remote.sh fills it on each deploy ---
+install -d -o ec2-user -g ec2-user -m 750 /opt/ink2tex /opt/ink2tex/deploy
+cat > /opt/ink2tex/host.env <<'EOF'
 ECR_REGISTRY=${ecr_registry}
-SSM_PREFIX=${ssm_prefix}
 SITE_ADDRESS=${site_address}
 STATUS_ADDRESS=${status_address}
 EOF
-
-cat > docker-compose.yml <<'INK2TEX_COMPOSE_EOF'
-${compose_file}
-INK2TEX_COMPOSE_EOF
-
-cat > deploy/Caddyfile <<'INK2TEX_CADDY_EOF'
-${caddyfile}
-INK2TEX_CADDY_EOF
-
-cat > deploy.sh <<'INK2TEX_DEPLOY_EOF'
-${deploy_script}
-INK2TEX_DEPLOY_EOF
-chmod 700 deploy.sh
-
-# Images only exist after CI has pushed them; until then this fails harmlessly
-# and the first CI deploy brings the stack up.
-./deploy.sh latest || echo "Initial deploy skipped: push images to ECR, then run the CI deploy."
+chown ec2-user:ec2-user /opt/ink2tex/host.env
+touch /opt/ink2tex/.bootstrap-done

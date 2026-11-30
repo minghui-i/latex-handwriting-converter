@@ -22,22 +22,20 @@ variable "root_volume_gb" {
   default     = 20
 }
 
-variable "github_repo" {
-  description = "GitHub repository (owner/name) allowed to deploy through OIDC."
+variable "ssh_public_key" {
+  description = "Public half of the deploy key (contents of ink2tex-deploy.pub). The private half goes in the SSH_PRIVATE_KEY GitHub secret."
   type        = string
-  default     = "minghui-i/latex-handwriting-converter"
+
+  validation {
+    condition     = can(regex("^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp256) ", var.ssh_public_key))
+    error_message = "Paste an OpenSSH public key, e.g. the contents of ink2tex-deploy.pub."
+  }
 }
 
-variable "github_branch" {
-  description = "Branch whose workflow runs may push images and deploy."
-  type        = string
-  default     = "main"
-}
-
-variable "create_github_oidc_provider" {
-  description = "Create the GitHub Actions OIDC identity provider. Set false if the account already has one."
-  type        = bool
-  default     = true
+variable "ssh_cidrs" {
+  description = "Who may reach port 22. Key-only auth; GitHub-hosted runners have no fixed IPs, so CI deploys need 0.0.0.0/0."
+  type        = list(string)
+  default     = ["0.0.0.0/0"]
 }
 
 variable "compose_version" {

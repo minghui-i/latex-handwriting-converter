@@ -5,13 +5,12 @@ name: CI/CD
 # the real Compose stack.
 # Pushes to main (once AWS is set up): push images to ECR and deploy to EC2.
 #
-# Repository variables (Settings -> Secrets and variables -> Actions -> Variables),
-# taken from `terraform output`:
-#   AWS_ROLE_ARN   github_actions_role_arn
-#   AWS_REGION     e.g. us-east-1
-#   INSTANCE_ID    instance_id
-#   APP_URL        app_url
-# Until AWS_ROLE_ARN is set, the publish and deploy jobs are skipped.
+# Settings -> Secrets and variables -> Actions:
+#   Variables: AWS_REGION (e.g. us-east-1), DEPLOY_HOST (terraform output public_ip),
+#              APP_URL (terraform output app_url)
+#   Secrets:   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (an IAM user that can use
+#              ECR and read the ink2tex/app secret), SSH_PRIVATE_KEY (ink2tex-deploy)
+# Until DEPLOY_HOST is set, the publish and deploy jobs are skipped.
 
 on:
   push:
@@ -73,11 +72,8 @@ jobs:
   publish:
     name: Push images to ECR
     needs: [test, terraform, smoke]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_HOST != ''
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      id-token: write
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
     steps:
@@ -86,7 +82,8 @@ jobs:
         run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
       - uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
@@ -120,9 +117,6 @@ jobs:
     environment:
       name: production
       url: ${{ vars.APP_URL }}
-    permissions:
-      contents: read
-      id-token: write
     concurrency:
       group: deploy-production
       cancel-in-progress: false
@@ -130,44 +124,17 @@ jobs:
       - uses: actions/checkout@v7
       - uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-region: ${{ vars.AWS_REGION }}
-      - name: Ship Compose files and run deploy.sh over SSM
+      - name: Deploy over SSH
         env:
-          INSTANCE_ID: ${{ vars.INSTANCE_ID }}
-          TAG: ${{ needs.publish.outputs.tag }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KEY: ${{ runner.temp }}/deploy-key
         run: |
-          set -euo pipefail
-          b64() { base64 -w0 "$1"; }
-          script=$(cat <<EOF
-          set -euo pipefail
-          cd /opt/ink2tex
-          echo '$(b64 docker-compose.yml)' | base64 -d > docker-compose.yml
-          echo '$(b64 deploy/Caddyfile)' | base64 -d > deploy/Caddyfile
-          echo '$(b64 deploy/deploy.sh)' | base64 -d > deploy.sh
-          chmod 700 deploy.sh
-          ./deploy.sh '$TAG'
-          EOF
-          )
-          params=$(jq -n --arg s "$script" '{commands: [$s]}')
-          cmd_id=$(aws ssm send-command \
-            --instance-ids "$INSTANCE_ID" \
-            --document-name AWS-RunShellScript \
-            --comment "Deploy $TAG" \
-            --parameters "$params" \
-            --query Command.CommandId --output text)
-          echo "SSM command: $cmd_id"
-          # Image pulls can outlast `aws ssm wait` (100 s), so poll for up to 10 minutes.
-          for _ in $(seq 1 120); do
-            sleep 5
-            status=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$INSTANCE_ID" \
-              --query Status --output text 2>/dev/null || echo Pending)
-            case "$status" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
-          done
-          result=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$INSTANCE_ID")
-          echo "$result" | jq -r .StandardOutputContent
-          echo "$result" | jq -r .StandardErrorContent >&2
-          test "$(echo "$result" | jq -r .Status)" = "Success"
+          install -m 600 /dev/null "$SSH_KEY"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$SSH_KEY"
+          scripts/deploy-remote.sh "${{ vars.DEPLOY_HOST }}" "${{ needs.publish.outputs.tag }}"
       - name: Smoke test the public URL
         if: vars.APP_URL != ''
         env:

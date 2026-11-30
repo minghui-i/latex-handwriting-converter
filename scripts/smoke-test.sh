@@ -56,7 +56,7 @@ if [ "$EXPECT_RECOGNITION" = "mock" ]; then
   hash=$(printf '%s' "$png" | base64 -d | sha256sum | cut -d' ' -f1)
   status=$(curl -sk -o "$TMP/rec.json" -w '%{http_code}' -H 'Content-Type: application/json' \
     --data "{\"imageHash\":\"$hash\",\"imageBase64\":\"$png\"}" "$BASE_URL/api/recognize")
-  if [ "$status" = "200" ] && grep -q '"latex"' "$TMP/rec.json"; then ok "POST /api/recognize -> $(cat "$TMP/rec.json" | head -c 120)"; else bad "POST /api/recognize -> $status $(cat "$TMP/rec.json")"; fi
+  if [ "$status" = "200" ] && grep -q '"latex"' "$TMP/rec.json"; then ok "POST /api/recognize -> $(head -c 120 "$TMP/rec.json")"; else bad "POST /api/recognize -> $status $(cat "$TMP/rec.json")"; fi
 fi
 
 echo "$pass passed, $fail failed"

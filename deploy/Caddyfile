@@ -1,0 +1,26 @@
+# With a hostname (e.g. 3.91.12.34.sslip.io) Caddy obtains and renews a
+# Let's Encrypt certificate automatically. With an http:// address (local
+# development) it serves plain HTTP.
+
+{$SITE_ADDRESS} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	reverse_proxy web:3000
+
+	log {
+		output stdout
+		format json
+	}
+}
+
+{$STATUS_ADDRESS} {
+	encode zstd gzip
+	reverse_proxy uptime-kuma:3001
+}

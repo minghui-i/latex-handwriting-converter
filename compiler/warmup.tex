@@ -1,0 +1,22 @@
+% Compiled once at image build time so the TeX packages most documents need
+% are already in the image's Tectonic cache (no download on first request).
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{amsmath, amssymb, amsthm, mathtools}
+\usepackage{bm}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{hyperref}
+\usepackage{booktabs}
+\usepackage{cancel}
+\usepackage{siunitx}
+\newtheorem{theorem}{Theorem}
+\begin{document}
+\section{Warmup}
+Text with $x^2$ and \textbf{bold}, \emph{emphasis}, \texttt{mono}.
+\[ \int_0^1 \frac{\bm{x}}{\sqrt{2}}\,dx = \sum_{n=1}^{\infty} \binom{n}{k} \cancel{a} \quad \SI{3}{\metre} \]
+\begin{align*} a &= b \\ \mathbb{R} &\ni \mathcal{C} \end{align*}
+\begin{theorem} \textcolor{blue}{Hi.} \end{theorem}
+\begin{itemize}[nosep] \item one \end{itemize}
+\begin{tabular}{ll}\toprule a & b \\ \bottomrule\end{tabular}
+\end{document}

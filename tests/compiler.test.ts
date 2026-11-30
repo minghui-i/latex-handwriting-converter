@@ -31,6 +31,11 @@ describe("summarizeFailure", () => {
     expect(summarizeFailure(log)).toMatchObject({ message: "Undefined control sequence.", line: 5 });
   });
 
+  it("explains a package that isn't bundled offline", () => {
+    const log = 'warning: failure fetching "tikz.sty" from network (1/3)\n! LaTeX Error: File `tikz.sty\' not found.\nl.4 \\usepackage';
+    expect(summarizeFailure(log)).toMatchObject({ message: expect.stringContaining('"tikz.sty" isn\'t available'), line: 4 });
+  });
+
   it("explains an empty document", () => {
     const log = "No pages of output.\nerror: did not produce main.xdv";
     expect(summarizeFailure(log).message).toMatch(/body is empty/);

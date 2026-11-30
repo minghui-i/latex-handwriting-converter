@@ -55,6 +55,15 @@ export function summarizeFailure(output) {
       log,
     };
   }
+  const missing = output.match(/File `([^']+)' not found/);
+  if (missing && /failed to download|failure fetching/.test(output)) {
+    const lineMatch = output.match(/^l\.(\d+)/m);
+    return {
+      message: `"${missing[1]}" isn't available on this server's LaTeX installation (the compiler runs offline). Try a different package or class option.`,
+      line: lineMatch ? Number(lineMatch[1]) : null,
+      log,
+    };
+  }
   const lines = output.split("\n");
   const texError = lines.find((l) => l.startsWith("! "));
   const tectonicError = lines.find(

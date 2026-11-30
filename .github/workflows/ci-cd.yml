@@ -83,7 +83,6 @@ jobs:
       AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
       TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
       TF_IN_AUTOMATION: 'true'
-      SSH_KEY: ${{ runner.temp }}/deploy-key
     steps:
       - uses: actions/checkout@v7
       - name: Check deployment settings
@@ -124,6 +123,7 @@ jobs:
           fi
       - name: Prepare SSH key and Terraform inputs
         env:
+          SSH_KEY: ${{ runner.temp }}/deploy-key
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
         run: |
           install -m 600 /dev/null "$SSH_KEY"
@@ -171,6 +171,7 @@ jobs:
           cache-to: type=gha,scope=compiler,mode=max
       - name: Deploy over SSH
         env:
+          SSH_KEY: ${{ runner.temp }}/deploy-key
           APP_ENV: ${{ secrets.APP_ENV }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DEPLOY_HOST: ${{ steps.infra.outputs.public_ip }}

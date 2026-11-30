@@ -28,7 +28,14 @@ for _ in $(seq 1 30); do
   [ "$status" = "200" ] && break
   sleep 2
 done
-if [ "$status" = "200" ]; then ok "GET /api/health -> 200 $(cat "$TMP/health.json")"; else bad "GET /api/health -> $status $(cat "$TMP/health.json" 2>/dev/null)"; fi
+if [ "$status" = "200" ]; then
+  ok "GET /api/health -> 200 $(cat "$TMP/health.json")"
+elif [ "$EXPECT_RECOGNITION" = "skip" ] && [ "$status" = "503" ] && grep -q '"compiler":"ok"' "$TMP/health.json"; then
+  # Production before the AI key is stored in SSM: degraded, but the deploy itself is fine.
+  ok "GET /api/health -> 503 degraded (compiler ok; AI key not configured yet) $(cat "$TMP/health.json")"
+else
+  bad "GET /api/health -> $status $(cat "$TMP/health.json" 2>/dev/null)"
+fi
 
 # 2. Home page
 status=$(curl -sk -o "$TMP/index.html" -w '%{http_code}' "$BASE_URL/")

@@ -1,0 +1,175 @@
+name: CI/CD
+
+# Every push and PR: lint, type-check, unit tests, Next.js build, Terraform
+# validate, then build both images and run the end-to-end smoke test against
+# the real Compose stack.
+# Pushes to main (once AWS is set up): push images to ECR and deploy to EC2.
+#
+# Repository variables (Settings -> Secrets and variables -> Actions -> Variables),
+# taken from `terraform output`:
+#   AWS_ROLE_ARN   github_actions_role_arn
+#   AWS_REGION     e.g. us-east-1
+#   INSTANCE_ID    instance_id
+#   APP_URL        app_url
+# Until AWS_ROLE_ARN is set, the publish and deploy jobs are skipped.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Lint, type-check, unit tests, build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  terraform:
+    name: Terraform fmt + validate
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false
+      - run: terraform validate
+
+  smoke:
+    name: Build images + end-to-end smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and start the Compose stack
+        run: |
+          echo "ALLOW_MOCK=1" > .env
+          docker compose up -d --build --wait --wait-timeout 300
+      - name: Smoke test
+        run: scripts/smoke-test.sh http://localhost
+      - name: Logs on failure
+        if: failure()
+        run: docker compose logs --tail 100
+
+  publish:
+    name: Push images to ECR
+    needs: [test, terraform, smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.AWS_ROLE_ARN != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+      - uses: docker/setup-buildx-action@v4
+      - name: Build and push web
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          push: true
+          build-args: APP_VERSION=${{ steps.meta.outputs.tag }}
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/ink2tex-web:${{ steps.meta.outputs.tag }}
+            ${{ steps.ecr.outputs.registry }}/ink2tex-web:latest
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+      - name: Build and push compiler
+        uses: docker/build-push-action@v7
+        with:
+          context: compiler
+          push: true
+          tags: |
+            ${{ steps.ecr.outputs.registry }}/ink2tex-compiler:${{ steps.meta.outputs.tag }}
+            ${{ steps.ecr.outputs.registry }}/ink2tex-compiler:latest
+          cache-from: type=gha,scope=compiler
+          cache-to: type=gha,scope=compiler,mode=max
+
+  deploy:
+    name: Deploy to EC2
+    needs: publish
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.APP_URL }}
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+      - name: Ship Compose files and run deploy.sh over SSM
+        env:
+          INSTANCE_ID: ${{ vars.INSTANCE_ID }}
+          TAG: ${{ needs.publish.outputs.tag }}
+        run: |
+          set -euo pipefail
+          b64() { base64 -w0 "$1"; }
+          script=$(cat <<EOF
+          set -euo pipefail
+          cd /opt/ink2tex
+          echo '$(b64 docker-compose.yml)' | base64 -d > docker-compose.yml
+          echo '$(b64 deploy/Caddyfile)' | base64 -d > deploy/Caddyfile
+          echo '$(b64 deploy/deploy.sh)' | base64 -d > deploy.sh
+          chmod 700 deploy.sh
+          ./deploy.sh '$TAG'
+          EOF
+          )
+          params=$(jq -n --arg s "$script" '{commands: [$s]}')
+          cmd_id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name AWS-RunShellScript \
+            --comment "Deploy $TAG" \
+            --parameters "$params" \
+            --query Command.CommandId --output text)
+          echo "SSM command: $cmd_id"
+          # Image pulls can outlast `aws ssm wait` (100 s), so poll for up to 10 minutes.
+          for _ in $(seq 1 120); do
+            sleep 5
+            status=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$INSTANCE_ID" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) continue ;; *) break ;; esac
+          done
+          result=$(aws ssm get-command-invocation --command-id "$cmd_id" --instance-id "$INSTANCE_ID")
+          echo "$result" | jq -r .StandardOutputContent
+          echo "$result" | jq -r .StandardErrorContent >&2
+          test "$(echo "$result" | jq -r .Status)" = "Success"
+      - name: Smoke test the public URL
+        if: vars.APP_URL != ''
+        env:
+          EXPECT_RECOGNITION: skip
+        run: scripts/smoke-test.sh "${{ vars.APP_URL }}"

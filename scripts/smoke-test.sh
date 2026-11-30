@@ -26,6 +26,7 @@ status=000
 for _ in $(seq 1 30); do
   status=$(curl -sk -o "$TMP/health.json" -w '%{http_code}' "$BASE_URL/api/health" || true)
   [ "$status" = "200" ] && break
+  [ "$EXPECT_RECOGNITION" = "skip" ] && [ "$status" = "503" ] && grep -q '"compiler":"ok"' "$TMP/health.json" && break
   sleep 2
 done
 if [ "$status" = "200" ]; then

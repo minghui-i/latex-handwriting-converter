@@ -79,9 +79,32 @@ Tectonic's `--untrusted` mode disables shell escape but still lets TeX read
 files by absolute path. `/api/compile` therefore rejects file-reading
 commands (`\input`, `\include`, `\openin`, `\includegraphics`, …) and the
 primitives that can be used to synthesize them (`\csname`, `\catcode`,
-`\scantokens`, `^^` escapes, …). This is a deny-list: fine for running the app
-on your own machine, but a public deployment should also run Tectonic in a
-sandbox (container or similar) with no access to secrets.
+`\scantokens`, `^^` escapes, …). This is a deny-list, so the Docker
+deployment adds a second layer. Tectonic runs in its own `compiler`
+container with a read-only filesystem, no Linux capabilities, CPU/memory/PID
+limits, no secrets in its environment, and no network access beyond the
+internal one the web app uses to reach it.
+
+## Run with Docker
+
+```bash
+cp .env.example .env   # optional: GEMINI_API_KEY=..., or ALLOW_MOCK=1 to use the mock
+docker compose up -d --build --wait
+scripts/smoke-test.sh http://localhost
+```
+
+The app is at http://localhost and Uptime Kuma is at http://status.localhost.
+In production (`NODE_ENV=production`), recognition is disabled when no key
+is set, unless `ALLOW_MOCK=1`.
+
+Tests: `npm test` (unit), `npm run typecheck`, `npm run lint`.
+
+## Deploy to AWS
+
+Terraform in `infra/` creates the EC2 host, ECR, SSM and IAM. GitHub Actions
+(`.github/workflows/ci-cd.yml`) tests, builds, pushes and deploys. Follow
+[docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The course writeup is in
+[docs/WRITEUP.md](docs/WRITEUP.md).
 
 ## Layout
 
@@ -97,5 +120,12 @@ sandbox (container or similar) with no access to secrets.
 | `src/app/api/recognize/route.ts` | Validation, server cache, provider dispatch |
 | `src/lib/server/recognize-ai.ts` | Transcription prompt, provider choice, OpenAI call |
 | `src/lib/server/gemini.ts` | Gemini call with timeout and model fallback |
-| `src/app/api/compile/route.ts` | Validation, deny-list, PDF cache |
-| `src/lib/server/tectonic.ts` | Runs Tectonic in a temp dir, parses errors |
+| `src/app/api/compile/route.ts` | Validation, rate limit, PDF cache |
+| `src/app/api/health/route.ts` | Liveness/readiness for Docker and Uptime Kuma |
+| `src/lib/server/compiler-client.ts` | Calls the compiler service (or runs Tectonic in-process in dev) |
+| `src/lib/server/rate-limit.ts` | Per-IP and daily limits that protect the AI quota |
+| `compiler/` | Compiler service: deny-list, Tectonic runner, HTTP server, Dockerfile |
+| `docker-compose.yml`, `Dockerfile`, `deploy/` | Container stack, Caddy config, host deploy script |
+| `infra/` | Terraform for AWS |
+| `.github/workflows/` | CI/CD pipeline |
+| `tests/`, `scripts/smoke-test.sh` | Unit tests and the end-to-end smoke test |

@@ -37,13 +37,14 @@ done
 
 echo "== Policy simulator (most precise, if allowed)"
 actions=(
-  ec2:RunInstances ec2:CreateSecurityGroup ec2:AllocateAddress ec2:AssociateAddress
+  ec2:RunInstances ec2:CreateSecurityGroup
   ecr:CreateRepository ecr:PutLifecyclePolicy ecr:GetAuthorizationToken
   ssm:PutParameter ssm:GetParameter ssm:SendCommand ssm:StartSession
   secretsmanager:CreateSecret secretsmanager:GetSecretValue
   iam:CreateRole iam:AttachRolePolicy iam:PutRolePolicy iam:CreateInstanceProfile
   iam:AddRoleToInstanceProfile iam:PassRole iam:CreateOpenIDConnectProvider
-  s3:CreateBucket lambda:CreateFunction ecs:CreateCluster
+  s3:CreateBucket s3:ListBucket s3:GetObject s3:PutObject s3:DeleteObject
+  lambda:CreateFunction ecs:CreateCluster
 )
 if sim=$(aws iam simulate-principal-policy --policy-source-arn "$arn" --action-names "${actions[@]}" \
     --query 'EvaluationResults[].[EvalActionName,EvalDecision]' --output text 2>&1); then
@@ -63,7 +64,6 @@ if [ -n "$ami" ] && [ "$ami" != "None" ]; then
 fi
 vpc=$(aws ec2 describe-vpcs --filters Name=isDefault,Values=true --query 'Vpcs[0].VpcId' --output text 2>/dev/null)
 probe "ec2:CreateSecurityGroup (dry run)" aws ec2 create-security-group --dry-run --group-name ink2tex-permcheck --description permcheck ${vpc:+--vpc-id "$vpc"}
-probe "ec2:AllocateAddress (dry run)" aws ec2 allocate-address --dry-run --domain vpc
 
 echo "== ECR"
 probe "ecr:DescribeRepositories" aws ecr describe-repositories --max-items 1

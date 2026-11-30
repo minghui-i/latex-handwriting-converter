@@ -21,104 +21,157 @@ The production stack is one EC2 instance running Docker Compose:
 
 - **Images** are built by GitHub Actions and pushed to two ECR repositories
   (`ink2tex-web`, `ink2tex-compiler`) tagged with the commit SHA and `latest`.
-- **Secrets** (the Gemini key) live in AWS Secrets Manager as one JSON secret,
-  `ink2tex/app`. On each deploy, `scripts/deploy-remote.sh` reads it and writes
-  it over SSH to a file on the host that only `ec2-user` can read, and Compose
-  passes it only to the `web` container.
-- **Deploys** run `scripts/deploy-remote.sh` from GitHub Actions (or your
-  laptop). It copies the Compose files over SSH, logs the host in to ECR with
-  a short-lived token (12 h), and restarts the stack with the new image tag.
-- **The host has no AWS credentials or IAM role.** Our course account can't
-  create IAM roles or use SSM, so everything that needs AWS access happens on
-  the deployer's side. SSH accepts only the deploy key (no passwords).
-- **Everything AWS-side** is in `infra/` (Terraform): EC2 instance, security
-  group, Elastic IP, key pair, ECR repositories, and the Secrets Manager secret.
+- **Secrets** live in GitHub Actions: `GEMINI_API_KEY` for the Gemini key,
+  or `APP_ENV` for multiple settings in dotenv format. Manual deployments
+  can use a gitignored `.env.production` file. Settings are streamed over
+  SSH to mode-600 files and passed only to the web container.
+- **Deploys** run after Terraform applies. CI reads the current public IP,
+  registry, and URLs from Terraform outputs, then copies the Compose files,
+  supplies an ECR login token, and starts the containers over SSH.
+- **No Elastic IP is reserved.** EC2 assigns a public IPv4 address to the
+  running instance. A stop/start or replacement can change it. Each deploy
+  updates the HTTPS hostnames to match; the workflow summary shows the URLs.
+- **The host has no AWS credentials or IAM role.** The course account cannot
+  create IAM roles or use SSM or Secrets Manager. AWS calls run on the laptop
+  or Actions runner using credentials with EC2, ECR, and state-bucket access.
+- **Terraform state** is shared in a private, versioned S3 bucket with native
+  S3 locking. The bucket is created separately by `infra/setup-state.sh`, so
+  destroying the application does not delete its state history.
 
 ## 1. Prerequisites
 
-- The [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html),
-  logged in (`aws sts get-caller-identity` works). `infra/check-permissions.sh`
-  shows which of the needed actions your user is allowed.
-- [Terraform](https://developer.hashicorp.com/terraform/install) 1.6+ and `jq`.
+- AWS CLI credentials for EC2, ECR, and S3 state access; verify them with
+  `aws sts get-caller-identity`.
+- Terraform 1.10 or newer (S3 lockfile support). CI uses 1.17.2.
+- S3 permission to create/configure the state bucket once. Normal CI runs
+  need to list the bucket, read/write `ink2tex/terraform.tfstate`, and
+  read/write/delete its `.tflock` object. See the
+  [Terraform S3 backend permissions](https://developer.hashicorp.com/terraform/language/backend/s3#permissions-required).
+  No IAM role, SSM, or DynamoDB setup is needed. If S3 is also blocked in your
+  account, a shared backend must be provided before Actions can run apply.
 
-## 2. Create a deploy key
+## 2. Keep the existing deploy key
 
-From the repo root (both files are gitignored):
+If `ink2tex-deploy` already exists, reuse it. For a fresh setup, create it
+from the repo root (both files are gitignored):
 
 ```bash
 ssh-keygen -t ed25519 -N '' -C ink2tex-deploy -f ink2tex-deploy
 ```
 
-## 3. Create the infrastructure
+CI derives the Terraform public key from the `SSH_PRIVATE_KEY` secret, so
+there is no separate public-key setting to keep in sync.
+
+## 3. Migrate the existing Terraform state once
+
+Run this on the laptop and checkout containing your existing
+`infra/terraform.tfstate` and `.terraform/` directory:
 
 ```bash
 cd infra
-echo "ssh_public_key = \"$(cat ../ink2tex-deploy.pub)\"" > terraform.tfvars
-terraform init
-terraform apply          # review the plan, type "yes"
-terraform output
+./setup-state.sh
 ```
 
-The instance boots and installs Docker and the Compose plugin (about two
-minutes). Nothing runs on it until the first deploy.
+The script defaults to bucket `ink2tex-tfstate-<account-id>-us-east-1`, enables
+versioning, blocks public access, enables encryption, and runs
+`terraform init -migrate-state`. Accept Terraform's state-copy prompt.
+Set `TF_STATE_BUCKET` and `AWS_REGION` when invoking the script if you need
+another dedicated state bucket or region. The script prints the GitHub
+variable values to use in step 5.
 
-## 4. Store the Gemini key
+This migration keeps Terraform's record of resources already created. Do
+not discard the local state or initialize CI against an empty state. CI
+checks that the shared state object exists before it applies.
 
-Terraform creates the secret with no value, so the real key never appears in
-Terraform state or git:
+For a completely new stack with no existing state, run `terraform apply`
+once after initialization (supplying `ssh_public_key` as before). This
+creates the initial shared state before you enable automated releases.
+
+The next apply removes `aws_eip.host` and `aws_eip_association.host`. It also
+replaces the EC2 instance because its startup configuration changed. Review
+the plan and back up any data on an existing host before that replacement.
+The new public IP and URLs are discovered automatically.
+
+## 4. Configure app secrets
+
+In GitHub, open **Settings → Secrets and variables → Actions → New repository
+secret**. Name it `GEMINI_API_KEY` and paste the API key as its value.
+
+For additional settings, use a secret named `APP_ENV` containing dotenv
+settings (not JSON). When set, `APP_ENV` takes precedence over the standalone
+`GEMINI_API_KEY`, so include the key in it too:
+
+```dotenv
+GEMINI_API_KEY=YOUR_KEY
+RATE_LIMIT_RECOGNIZE_PER_DAY=100
+```
+
+Other settings from `.env.example` can go in the same secret. They are
+provided only to the deploy step, never to image builds. Changes take effect
+on the next deploy.
+
+For manual deploys, create a file from the repo root and edit it to add your
+key (do not overwrite an existing file):
 
 ```bash
-aws secretsmanager put-secret-value --secret-id ink2tex/app \
-  --secret-string '{"GEMINI_API_KEY":"YOUR_KEY"}'
+install -m 600 .env.example .env.production
 ```
 
-Any other variable from `.env.example` can go in the same JSON object, e.g.
-`{"GEMINI_API_KEY":"...","RATE_LIMIT_RECOGNIZE_PER_DAY":"100"}`. Changes take
-effect on the next deploy.
+`.env.production` is excluded from git and Docker builds. `APP_ENV_FILE`
+selects another file; relative paths resolve from your current directory.
+Missing, empty, or assignment-free settings stop deployment before it
+contacts the host.
 
-## 5. Connect GitHub Actions
+## 5. Configure GitHub Actions
 
-In the GitHub repo, open **Settings → Secrets and variables → Actions**.
+In **Settings → Secrets and variables → Actions**, set:
 
 | Kind | Name | Value |
 | --- | --- | --- |
-| Variable | `AWS_REGION` | `us-east-1` |
-| Variable | `DEPLOY_HOST` | `terraform output -raw public_ip` |
-| Variable | `APP_URL` | `terraform output -raw app_url` |
-| Secret | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | An access key for an IAM user that can push to ECR and read `ink2tex/app` |
-| Secret | `SSH_PRIVATE_KEY` | Contents of `ink2tex-deploy` (the private half) |
+| Variable | `TF_STATE_BUCKET` | Bucket printed by `setup-state.sh`, after migration completes |
+| Variable | `AWS_REGION` | `us-east-1` (the default) |
+| Secret | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Credentials with EC2, ECR, and state-bucket access |
+| Secret | `AWS_SESSION_TOKEN` | Only if using temporary credentials; renew them when they expire |
+| Secret | `SSH_PRIVATE_KEY` | Contents of the existing `ink2tex-deploy` private key |
+| Secret | `GEMINI_API_KEY` | Your Gemini API key, or use `APP_ENV` for dotenv settings |
 
-About the access key: OIDC, where GitHub gets short-lived AWS credentials
-without stored keys, would be better, but it needs an IAM identity provider
-and role, which this account can't create. If `aws configure get
-aws_access_key_id` prints a key, that's the one your CLI uses. Delete it
-from GitHub once the course is over. If your CLI uses temporary credentials
-(SSO), they'll expire, and you'll need to deploy from your laptop instead
-(see below).
+`DEPLOY_HOST` and `APP_URL` repository variables are no longer used. CI reads
+both from the Terraform apply that just ran. OIDC would require an IAM
+identity provider and role, which this account cannot create, so this setup
+uses the stored AWS credentials.
 
 ## 6. Deploy
 
-Push to `main` (or re-run the latest workflow). The pipeline:
+Commit and push the changes to `main`, or use **Actions → CI/CD → Run
+workflow** on `main` after the updated workflow is pushed. The pipeline:
 
-1. **test**: lint, type-check, unit tests, `next build`
-2. **terraform**: `fmt -check` and `validate`
-3. **smoke**: builds both images, starts the full Compose stack, and runs
-   `scripts/smoke-test.sh` (health, homepage, compile, fonts, error line
-   numbers, the `\input{/etc/passwd}` block, mock recognition)
-4. **publish**: pushes both images to ECR
-5. **deploy**: `scripts/deploy-remote.sh <ip> <sha>`, then smoke-tests the
-   public URL (without calling the AI)
+1. Runs lint, type checks, unit tests, and the Next.js build.
+2. Checks the deployment scripts and Terraform formatting/validation.
+3. Builds and smoke-tests the local Compose stack.
+4. Checks required deployment settings and shared state, then plans and
+   applies Terraform using that state.
+5. Reads the current public IP and URLs, builds and pushes images to ECR,
+   and deploys them over SSH.
+6. Smoke-tests the public app and writes the app/status links to the run
+   summary and production deployment.
 
-Open `app_url`. The first HTTPS request can take a few seconds while Caddy
-gets the certificate.
+Pull requests only run validation; they never apply or deploy. Main-branch
+runs are serialized, and S3 locking also protects the state from concurrent
+Terraform operations. The instance needs a few minutes to install Docker
+on first boot; the deploy script waits for that setup to finish.
 
-Manual deploy or rollback from your laptop (any tag already in ECR):
+For a manual deployment from the repo root, refresh infrastructure first
+so Terraform knows the current address, then deploy an image tag already
+in ECR:
 
 ```bash
+terraform -chdir=infra apply
 scripts/deploy-remote.sh "$(terraform -chdir=infra output -raw public_ip)" <tag>
 ```
 
-Shell on the instance: `ssh -i ink2tex-deploy ec2-user@<public_ip>`.
+After a stop/start, rerun CI or these commands to update host settings and
+HTTPS hostnames. Old URLs are no longer valid when the IP changes. Caddy
+may need a short time to obtain certificates for the new hostnames.
 
 ## 7. Monitoring with Uptime Kuma
 
@@ -154,16 +207,25 @@ Logs: every service writes JSON lines to stdout;
 | Resource | ~Monthly |
 | --- | --- |
 | t3.small EC2 | $15 |
-| Public IPv4 (Elastic IP) | $3.60 |
+| Public IPv4 while the instance is running | $3.65 |
 | 20 GB gp3 EBS | $1.60 |
 | ECR (lifecycle keeps 15 images per repo) | < $1 |
-| Secrets Manager (1 secret) | $0.40 |
+| S3 state bucket | Usage-based storage/request charges |
 
-To stop all charges: `terraform destroy` (ECR repositories are deleted
-along with their images).
+AWS charges $0.005/hour for both ordinary public IPv4 addresses and Elastic
+IPs. Removing the Elastic IP eliminates a separately reserved address;
+it does not eliminate the public IPv4 charge while the app is running.
+See [AWS VPC pricing](https://aws.amazon.com/vpc/pricing/).
+
+To remove the app infrastructure, run `terraform destroy` (ECR repositories
+and images are deleted too). The S3 state bucket remains for recovery;
+its stored versions and requests can still incur charges.
 
 ## Limitations
 
+- **Changing address.** Stopping/starting or replacing EC2 changes the public
+  IP and app/status URLs. Rerun deployment and update bookmarks and Uptime
+  Kuma monitors that use the public URLs.
 - **One host.** An instance or AZ failure is downtime until a new instance
   is created. Containers restart automatically, and the instance can be
   recreated from Terraform in minutes.

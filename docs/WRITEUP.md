@@ -4,7 +4,7 @@ Ink2TeX turns handwriting into a typeset PDF. You write math on an iPad,
 press Compile, and a multimodal model transcribes the ink into LaTeX. The
 LaTeX goes into a full document in the editor, Tectonic compiles it, and the
 PDF appears next to it. It's hosted on AWS (EC2 + Docker Compose) at
-`https://<elastic-ip>.sslip.io`. See [DEPLOYMENT.md](DEPLOYMENT.md) for the
+`https://<public-ip>.sslip.io`. See [DEPLOYMENT.md](DEPLOYMENT.md) for the
 architecture diagram and setup steps.
 
 The eight topics below are grouped by the pillar they mainly serve.
@@ -45,20 +45,21 @@ flags, and they would drift between environments.
 
 ### Terraform
 
-All AWS resources live in `infra/`:
-- the EC2 instance and its security group, plus an Elastic IP
+Application infrastructure lives in `infra/`:
+- the EC2 instance with an assigned public IP and its security group
 - both ECR repositories with lifecycle policies
-- the Secrets Manager secret (the container only, not its value)
 - the SSH key pair used for deploys
 
 The instance's `user_data` is rendered from a template. It installs Docker
-and the Compose plugin and records the host's registry and hostnames, so a
-fresh instance is ready for its first deploy without any manual steps. The whole environment can be created with
+and the Compose plugin. Each deploy writes the registry and hostnames using
+the current instance address. State is stored in a versioned S3 bucket with
+locking, so local and CI applies manage the same resources. The state bucket
+is created separately by `infra/setup-state.sh`. The app infrastructure can be created with
 `terraform apply`, reviewed as a plan before any change, and torn down with
 `terraform destroy`. That made it cheap to experiment without leaving
 forgotten, billable resources behind. Without Terraform, the setup would be
-a long list of console clicks: security group rules, key pair, EIP
-association, registry policies. Those are easy to get subtly wrong, and impossible to
+a long list of console clicks: security group rules, key pair, instance
+networking, registry policies. Those are easy to get subtly wrong, and impossible to
 review or recreate exactly.
 
 ## Portability
@@ -78,21 +79,21 @@ cap storage costs. Without a registry, we'd have to build on the server,
 which is slow, needs build tools and source code in production, and can
 produce a slightly different image than the one we tested.
 
-### Secrets management (AWS Secrets Manager)
+### Secrets management (GitHub Actions)
 
-The only real secret is the Gemini API key. It lives in AWS Secrets Manager
-as an encrypted JSON secret, `ink2tex/app`. Terraform creates the secret
-without a value, so the key never appears in git or in Terraform state; it is
-set once with `aws secretsmanager put-secret-value`. On every deploy,
-`scripts/deploy-remote.sh` reads the secret and streams it over SSH into a
-file on the host that only `ec2-user` can read. Compose passes that file
+The Gemini API key lives in the encrypted `GEMINI_API_KEY` GitHub Actions
+secret; `APP_ENV` can supply the key and other dotenv settings together. Manual deploys read a gitignored `.env.production`
+file instead. The key never appears in git, Terraform state, or image
+builds. On every deploy, `scripts/deploy-remote.sh` streams the settings
+over SSH into a mode-600 file owned by `ec2-user`. Compose passes that file
 only to the `web` container. The compiler, which runs untrusted LaTeX, never
 receives it, and its process environment is also explicitly reduced to
 `PATH`/`HOME`. Rotating the key means updating the secret and redeploying.
-Our course AWS account blocks SSM Parameter Store and creating IAM roles, so
-we couldn't give the EC2 host its own role to fetch the secret itself.
-Instead the host holds no AWS credentials at all, and the deployer (CI or a
-laptop) does the fetching. The remaining weak spot is that GitHub Actions
+Our course AWS account blocks SSM Parameter Store, Secrets Manager creation,
+and IAM changes. The host holds no AWS credentials; the deployer (CI or a
+laptop) supplies the app settings and an ECR login token. Missing settings
+stop deployment before contacting the host instead of clearing its secrets.
+The remaining weak spot is that GitHub Actions
 uses a stored access key, kept as an encrypted GitHub secret. With IAM
 access we'd switch to OIDC, so there would be no long-lived key. Without
 any of this, the key would end up in a committed `.env`, pasted into the
@@ -102,9 +103,11 @@ document could try to print it into a PDF.
 ### TLS (Caddy + Let's Encrypt)
 
 Caddy terminates HTTPS and gets and renews Let's Encrypt certificates
-automatically. We use `<elastic-ip>.sslip.io`, a free wildcard DNS service
+automatically. We use `<public-ip>.sslip.io`, a free wildcard DNS service
 that resolves to the IP embedded in the name. That gives us a real
-hostname, which Let's Encrypt requires, without buying a domain. Caddy also
+hostname without buying a domain. No Elastic IP is reserved; the hostname
+changes after a stop/start or instance replacement, and deployment refreshes
+it from Terraform outputs. Caddy also
 redirects HTTP to HTTPS, serves HTTP/3, sets HSTS and other security
 headers, compresses responses, and routes `status.<ip>.sslip.io` to Uptime
 Kuma. HTTPS is more than cosmetic here: the app uses the Web Crypto API to
@@ -142,14 +145,15 @@ Every push and pull request runs four quality gates:
 - lint, type-check and unit tests (Vitest: LaTeX templating, rate limiting,
   the compiler's security deny-list and error parsing), plus a production
   build
-- `terraform fmt`/`validate`
+- deploy-script regression tests and `terraform fmt`/`validate`
 - a smoke job that builds both real images, starts the full Compose stack,
   and runs `scripts/smoke-test.sh` against it: health, homepage, a real PDF
   compile, a TeX error reporting the right line, a blocked
   `\input{/etc/passwd}`, and mock recognition
 
-On `main`, if those pass, the pipeline pushes the images to ECR and deploys
-over SSH with a dedicated key-only deploy key. Then it
+On pushes and manual runs on `main`, if those pass, the pipeline applies
+Terraform with the shared state, reads the current public IP, pushes the
+images to ECR, and deploys over SSH with a dedicated key-only deploy key. Then it
 runs the same smoke test against the public HTTPS URL. A bad commit can't
 reach production, and every deploy is recorded, with logs, in the Actions
 tab. Without CI/CD, deploys would be manual and inconsistent, and

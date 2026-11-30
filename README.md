@@ -107,9 +107,10 @@ Run `npm test` for unit tests, `npm run typecheck` to check types, and
 
 ## Deploy to AWS
 
-Terraform in `infra/` creates the EC2 host, ECR and the Secrets Manager
-secret. The GitHub Actions workflow (`.github/workflows/ci-cd.yml`) runs
-tests, builds and pushes the images, and deploys the app. For setup
+Terraform in `infra/` creates the EC2 host and ECR repositories without an
+Elastic IP. GitHub Actions applies Terraform using shared S3 state, then
+builds and deploys the app to the resulting address. App secrets come from
+GitHub Actions. For setup
 instructions, see
 [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md). The course writeup is in
 [docs/WRITEUP.md](docs/WRITEUP.md).

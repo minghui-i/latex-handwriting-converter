@@ -24,10 +24,4 @@ fi
 
 # --- App directory; scripts/deploy-remote.sh fills it on each deploy ---
 install -d -o ec2-user -g ec2-user -m 750 /opt/ink2tex /opt/ink2tex/deploy
-cat > /opt/ink2tex/host.env <<'EOF'
-ECR_REGISTRY=${ecr_registry}
-SITE_ADDRESS=${site_address}
-STATUS_ADDRESS=${status_address}
-EOF
-chown ec2-user:ec2-user /opt/ink2tex/host.env
 touch /opt/ink2tex/.bootstrap-done

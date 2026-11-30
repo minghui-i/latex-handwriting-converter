@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs on the EC2 host as ec2-user. scripts/deploy-remote.sh copies it to
-# /opt/ink2tex along with the Compose files and app.env (secrets from AWS
-# Secrets Manager), logs Docker in to ECR, then runs:
+# /opt/ink2tex along with the Compose files and app.env (from GitHub Actions
+# or a local dotenv file), logs Docker in to ECR, then runs:
 #
 #   /opt/ink2tex/deploy.sh <image-tag>
 #
@@ -10,7 +10,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")"
 # shellcheck source=/dev/null
-source ./host.env   # ECR_REGISTRY, SITE_ADDRESS, STATUS_ADDRESS (written at first boot)
+source ./host.env   # ECR_REGISTRY, SITE_ADDRESS, STATUS_ADDRESS (updated on each deploy)
 
 TAG="${1:?usage: deploy.sh <image-tag>}"
 echo "Deploying image tag: $TAG"

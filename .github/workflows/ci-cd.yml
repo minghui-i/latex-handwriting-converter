@@ -3,14 +3,14 @@ name: CI/CD
 # Every push and PR: lint, type-check, unit tests, Next.js build, Terraform
 # validate, then build both images and run the end-to-end smoke test against
 # the real Compose stack.
-# Pushes to main (once AWS is set up): push images to ECR and deploy to EC2.
+# Pushes to main and manual runs on main: apply Terraform, push images to
+# ECR, and deploy to the public IP returned by Terraform.
 #
 # Settings -> Secrets and variables -> Actions:
-#   Variables: AWS_REGION (e.g. us-east-1), DEPLOY_HOST (terraform output public_ip),
-#              APP_URL (terraform output app_url)
-#   Secrets:   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (an IAM user that can use
-#              ECR and read the ink2tex/app secret), SSH_PRIVATE_KEY (ink2tex-deploy)
-# Until DEPLOY_HOST is set, the publish and deploy jobs are skipped.
+#   Variables: TF_STATE_BUCKET (see infra/setup-state.sh), AWS_REGION (us-east-1)
+#   Secrets: AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY (EC2/ECR/state-bucket access),
+#            SSH_PRIVATE_KEY (ink2tex-deploy), GEMINI_API_KEY (or APP_ENV dotenv)
+# Migrate the existing local Terraform state before the first CI apply.
 
 on:
   push:
@@ -42,7 +42,7 @@ jobs:
       - run: npm run build
 
   terraform:
-    name: Terraform fmt + validate
+    name: Terraform + deployment checks
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -50,9 +50,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: hashicorp/setup-terraform@v4
+      - run: python3 -m unittest discover -s ../tests -p '*_test.py'
       - run: terraform fmt -check -recursive
       - run: terraform init -backend=false -input=false
       - run: terraform validate
+      - run: terraform test -no-color
 
   smoke:
     name: Build images + end-to-end smoke test
@@ -69,22 +71,80 @@ jobs:
         if: failure()
         run: docker compose logs --tail 100
 
-  publish:
-    name: Push images to ECR
+  release:
+    name: Apply Terraform and deploy
     needs: [test, terraform, smoke]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.DEPLOY_HOST != ''
+    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      tag: ${{ steps.meta.outputs.tag }}
+    environment:
+      name: production
+      url: ${{ steps.infra.outputs.app_url }}
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+      TF_IN_AUTOMATION: 'true'
+      SSH_KEY: ${{ runner.temp }}/deploy-key
     steps:
       - uses: actions/checkout@v7
-      - id: meta
-        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+      - name: Check deployment settings
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          APP_ENV: ${{ secrets.APP_ENV }}
+        run: |
+          missing=0
+          for name in TF_STATE_BUCKET AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY SSH_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing $name in repository Actions settings (see docs/DEPLOYMENT.md)."
+              missing=1
+            fi
+          done
+          if [ -z "$GEMINI_API_KEY" ] && [ -z "$APP_ENV" ]; then
+            echo "::error::Set the GEMINI_API_KEY or APP_ENV Actions secret."
+            missing=1
+          fi
+          exit "$missing"
       - uses: aws-actions/configure-aws-credentials@v6
         with:
           aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ vars.AWS_REGION }}
+          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: '1.17.2'
+          terraform_wrapper: false
+      - name: Verify shared Terraform state
+        run: |
+          if ! aws s3api head-object --bucket "$TF_STATE_BUCKET" --key ink2tex/terraform.tfstate >/dev/null; then
+            echo "::error::Shared state is missing or unreadable. Run infra/setup-state.sh from the checkout containing your existing terraform.tfstate before enabling CI."
+            exit 1
+          fi
+      - name: Prepare SSH key and Terraform inputs
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          install -m 600 /dev/null "$SSH_KEY"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$SSH_KEY"
+          public_key=$(ssh-keygen -y -P '' -f "$SSH_KEY")
+          printf 'TF_VAR_ssh_public_key=%s\n' "$public_key" >> "$GITHUB_ENV"
+          printf 'TF_VAR_aws_region=%s\n' "$AWS_REGION" >> "$GITHUB_ENV"
+      - name: Initialize shared Terraform state
+        run: terraform -chdir=infra init -input=false -backend-config="bucket=$TF_STATE_BUCKET" -backend-config="region=$AWS_REGION"
+      - name: Plan infrastructure
+        run: terraform -chdir=infra plan -input=false -lock-timeout=5m -out=deploy.tfplan
+      - name: Apply infrastructure
+        run: terraform -chdir=infra apply -input=false -lock-timeout=5m deploy.tfplan
+      - name: Read deployment addresses
+        id: infra
+        run: |
+          for name in public_ip app_url status_url ecr_registry; do
+            printf '%s=%s\n' "$name" "$(terraform -chdir=infra output -raw "$name")" >> "$GITHUB_OUTPUT"
+          done
+      - id: meta
+        run: echo "tag=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
       - id: ecr
         uses: aws-actions/amazon-ecr-login@v2
       - uses: docker/setup-buildx-action@v4
@@ -109,34 +169,22 @@ jobs:
             ${{ steps.ecr.outputs.registry }}/ink2tex-compiler:latest
           cache-from: type=gha,scope=compiler
           cache-to: type=gha,scope=compiler,mode=max
-
-  deploy:
-    name: Deploy to EC2
-    needs: publish
-    runs-on: ubuntu-latest
-    environment:
-      name: production
-      url: ${{ vars.APP_URL }}
-    concurrency:
-      group: deploy-production
-      cancel-in-progress: false
-    steps:
-      - uses: actions/checkout@v7
-      - uses: aws-actions/configure-aws-credentials@v6
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-region: ${{ vars.AWS_REGION }}
       - name: Deploy over SSH
         env:
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KEY: ${{ runner.temp }}/deploy-key
-        run: |
-          install -m 600 /dev/null "$SSH_KEY"
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$SSH_KEY"
-          scripts/deploy-remote.sh "${{ vars.DEPLOY_HOST }}" "${{ needs.publish.outputs.tag }}"
+          APP_ENV: ${{ secrets.APP_ENV }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DEPLOY_HOST: ${{ steps.infra.outputs.public_ip }}
+          ECR_REGISTRY: ${{ steps.infra.outputs.ecr_registry }}
+          IMAGE_TAG: ${{ steps.meta.outputs.tag }}
+        run: scripts/deploy-remote.sh "$DEPLOY_HOST" "$IMAGE_TAG"
       - name: Smoke test the public URL
-        if: vars.APP_URL != ''
         env:
           EXPECT_RECOGNITION: skip
-        run: scripts/smoke-test.sh "${{ vars.APP_URL }}"
+          APP_URL: ${{ steps.infra.outputs.app_url }}
+        run: scripts/smoke-test.sh "$APP_URL"
+      - name: Show deployed URLs
+        env:
+          APP_URL: ${{ steps.infra.outputs.app_url }}
+          STATUS_URL: ${{ steps.infra.outputs.status_url }}
+        run: |
+          printf 'App: %s\n\nStatus: %s\n' "$APP_URL" "$STATUS_URL" >> "$GITHUB_STEP_SUMMARY"

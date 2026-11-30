@@ -1,3 +1,5 @@
+data "aws_caller_identity" "current" {}
+
 data "aws_vpc" "default" {
   default = true
 }
@@ -66,17 +68,11 @@ resource "aws_security_group" "host" {
   }
 }
 
-# Allocated before the instance so its address can be baked into the hostname.
-resource "aws_eip" "host" {
-  domain = "vpc"
-  tags   = { Name = "${var.project}-host" }
-}
-
 locals {
   # sslip.io resolves <ip>.sslip.io (and any subdomain of it) to <ip>, which
   # gives Caddy a real hostname to get a Let's Encrypt certificate for.
-  site_host   = "${aws_eip.host.public_ip}.sslip.io"
-  status_host = "status.${aws_eip.host.public_ip}.sslip.io"
+  site_host   = "${aws_instance.host.public_ip}.sslip.io"
+  status_host = "status.${aws_instance.host.public_ip}.sslip.io"
   registry    = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.aws_region}.amazonaws.com"
 }
 
@@ -89,10 +85,11 @@ resource "aws_key_pair" "deploy" {
 # holds no AWS credentials at all; the deployer logs it in to ECR and hands it
 # the app secrets over SSH on each deploy.
 resource "aws_instance" "host" {
-  ami                    = data.aws_ami.al2023.id
-  instance_type          = var.instance_type
-  key_name               = aws_key_pair.deploy.key_name
-  vpc_security_group_ids = [aws_security_group.host.id]
+  associate_public_ip_address = true
+  ami                         = data.aws_ami.al2023.id
+  instance_type               = var.instance_type
+  key_name                    = aws_key_pair.deploy.key_name
+  vpc_security_group_ids      = [aws_security_group.host.id]
 
   metadata_options {
     http_tokens = "required" # IMDSv2 only
@@ -104,13 +101,10 @@ resource "aws_instance" "host" {
     encrypted   = true
   }
 
-  # Only installs Docker and writes host settings; the Compose files and
-  # deploy script are copied by scripts/deploy-remote.sh on every deploy.
+  # Only installs Docker. The deploy script writes host settings using this
+  # instance's current public IP, which can change after a stop/start.
   user_data = templatefile("${path.module}/user-data.sh.tftpl", {
     compose_version = var.compose_version
-    ecr_registry    = local.registry
-    site_address    = local.site_host
-    status_address  = local.status_host
   })
   user_data_replace_on_change = true
 
@@ -120,9 +114,4 @@ resource "aws_instance" "host" {
   }
 
   tags = { Name = "${var.project}-host" }
-}
-
-resource "aws_eip_association" "host" {
-  instance_id   = aws_instance.host.id
-  allocation_id = aws_eip.host.id
 }
